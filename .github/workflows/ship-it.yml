@@ -4,33 +4,18 @@ name: Ship It — docs orchestrator
 # or ship-it-doc-updates. Jira calls the GitHub API to dispatch this workflow
 # with the Jira key as input — no GitHub issue required.
 #
-# Flow:
-#   Slack /ship-it → Jira ticket + label → Jira automation → workflow_dispatch
-#   → draft written → PR created → Jira comment + Slack thread reply
-#
-# Production run (triggered by Jira automation):
-#   inputs: jira_key, skill        (target_repo and working_dir use defaults)
-#
-# Sandbox / full end-to-end test (manual trigger):
+# Sandbox run (default — targets this fork):
 #   gh workflow run ship-it.yml \
+#     --repo esabou-snyk/user-docs \
 #     -f jira_key=DOCT-XXXX \
-#     -f skill=ship-it-new-docs \
-#     -f target_repo=esabou-snyk/docs-agent \
-#     -f working_dir=sandbox
-#   → full run: draft + PR + Jira comment + Slack reply, all against this repo.
-#   Clean up: gh pr close <N> --repo esabou-snyk/docs-agent --delete-branch
+#     -f skill=ship-it-new-docs
 #
-# Required GitHub Actions secrets (set per repo in Settings → Secrets):
-#   ANTHROPIC_API_KEY      — Claude API key (console.anthropic.com)
-#   ATLASSIAN_API_TOKEN    — Jira / Confluence personal API token
-#   ATLASSIAN_EMAIL        — email the Atlassian token belongs to
-#   GOOGLE_CLIENT_ID       — Google OAuth client ID (for fetch-google-docs)
-#   GOOGLE_CLIENT_SECRET   — Google OAuth client secret
-#   GOOGLE_PROJECT_ID      — Google Cloud project ID
-#   GITBOOK_API_TOKEN      — GitBook personal API token (gb_api_...)
-#   GH_PAT                 — GitHub PAT with repo scope (push branches + open PRs)
+# Production run (targets snyk/user-docs — requires SAML-authorized GH_PAT):
+#   add -f target_repo=snyk/user-docs
 #
-# Jira automation rule — see setup/04-jira-automation.md
+# Required secrets: ANTHROPIC_API_KEY, ATLASSIAN_API_TOKEN, ATLASSIAN_EMAIL,
+#   GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GOOGLE_PROJECT_ID,
+#   GITBOOK_API_TOKEN, GH_PAT
 
 on:
   workflow_dispatch:
@@ -47,12 +32,12 @@ on:
           - ship-it-new-docs
           - ship-it-doc-updates
       target_repo:
-        description: 'Repo to write docs into and open PR against. Default: snyk/user-docs. Use esabou-snyk/docs-agent for sandbox.'
+        description: 'Repo to write docs into. Default: esabou-snyk/user-docs (sandbox). Use snyk/user-docs for production (needs SAML-authorized GH_PAT).'
         required: false
         type: string
-        default: 'snyk/user-docs'
+        default: 'esabou-snyk/user-docs'
       working_dir:
-        description: 'Subdirectory inside the checked-out repo to work in. Default: . (repo root). Use "sandbox" when target_repo=esabou-snyk/docs-agent.'
+        description: 'Subdirectory to work in. Default: . (repo root).'
         required: false
         type: string
         default: '.'
@@ -66,7 +51,6 @@ jobs:
     timeout-minutes: 30
 
     steps:
-      # ── 1. Validate inputs ────────────────────────────────────────────
       - name: Validate inputs
         run: |
           KEY="${{ inputs.jira_key }}"
@@ -74,19 +58,16 @@ jobs:
             echo "::error::Invalid Jira key format: $KEY"
             exit 1
           fi
-          echo "Skill:       ${{ inputs.skill }}"
-          echo "Jira key:    $KEY"
-          echo "Target repo: ${{ inputs.target_repo }}"
-          echo "Working dir: ${{ inputs.working_dir }}"
+          echo "Skill: ${{ inputs.skill }} | Key: $KEY | Repo: ${{ inputs.target_repo }}"
 
-      # ── 2. Check out this repo (docs-agent — skills source) ───────────
+      # Check out docs-agent (skills source — always esabou-snyk/docs-agent)
       - uses: actions/checkout@v4
         with:
+          repository: esabou-snyk/docs-agent
+          token: ${{ secrets.GH_PAT }}
           path: docs-agent
 
-      # ── 3. Check out the target working repo ─────────────────────────
-      #    Production: snyk/user-docs
-      #    Sandbox:    esabou-snyk/docs-agent (same repo, sandbox/ subdir)
+      # Check out the target working repo (default: this fork)
       - name: Check out ${{ inputs.target_repo }}
         uses: actions/checkout@v4
         with:
@@ -94,11 +75,9 @@ jobs:
           token: ${{ secrets.GH_PAT }}
           path: working-repo
 
-      # ── 4. Install docs-agent skills into the working repo ───────────
       - name: Install docs-agent
         run: bash docs-agent/install.sh working-repo
 
-      # ── 5. Write credentials to .env ──────────────────────────────────
       - name: Write .env
         run: |
           cat > working-repo/.docs-agent/.env <<ENVEOF
@@ -114,7 +93,6 @@ jobs:
           GITBOOK_API_TOKEN=${{ secrets.GITBOOK_API_TOKEN }}
           ENVEOF
 
-      # ── 6. Python dependencies ────────────────────────────────────────
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
@@ -122,15 +100,10 @@ jobs:
       - name: Install Python dependencies
         run: |
           pip install --quiet \
-            requests \
-            python-dotenv \
-            markdownify \
-            google-auth \
-            google-auth-oauthlib \
-            google-auth-httplib2 \
-            google-api-python-client
+            requests python-dotenv markdownify \
+            google-auth google-auth-oauthlib \
+            google-auth-httplib2 google-api-python-client
 
-      # ── 7. Claude Code CLI ────────────────────────────────────────────
       - uses: actions/setup-node@v4
         with:
           node-version: '20'
@@ -138,19 +111,12 @@ jobs:
       - name: Install Claude Code
         run: npm install -g @anthropic-ai/claude-code
 
-      # ── 8. Git identity (for commits the skill makes) ─────────────────
       - name: Configure git
         working-directory: working-repo
         run: |
           git config user.name  "docs-agent[bot]"
           git config user.email "docs-agent@users.noreply.github.com"
 
-      # ── 9. Run the orchestrator ───────────────────────────────────────
-      #    Runs from the working_dir inside the checked-out target repo.
-      #    Full flow: fetch ticket + sources → placement → draft file →
-      #    PR → Jira comment → Slack reply.
-      #    working_dir="sandbox" scopes placement to the sandbox/ skeleton,
-      #    keeping test output out of the repo root.
       - name: Run ${{ inputs.skill }} for ${{ inputs.jira_key }}
         id: claude
         working-directory: working-repo/${{ inputs.working_dir }}
@@ -172,32 +138,21 @@ jobs:
           PR_URL=$(grep -oP 'PR_URL=\K\S+' /tmp/claude-output.txt || true)
           echo "pr_url=$PR_URL" >> "$GITHUB_OUTPUT"
 
-      # ── 10. Job summary ───────────────────────────────────────────────
       - name: Write job summary
         if: always()
         run: |
           PR_URL="${{ steps.claude.outputs.pr_url }}"
           KEY="${{ inputs.jira_key }}"
-          SKILL="${{ inputs.skill }}"
           REPO="${{ inputs.target_repo }}"
           SANDBOX=$([[ "$REPO" != "snyk/user-docs" && "$REPO" != "snyk/closed-beta-docs" ]] && echo "true" || echo "false")
 
           if [[ "$PR_URL" == "HELD" ]]; then
             echo "## ⏸ HELD — $KEY" >> "$GITHUB_STEP_SUMMARY"
-            echo "No source-of-truth link found. Add a PRD, Confluence page, or Google Doc link to the ticket and re-trigger." >> "$GITHUB_STEP_SUMMARY"
+            echo "No source-of-truth link. Add a PRD/Confluence/Google Doc link to the ticket and re-trigger." >> "$GITHUB_STEP_SUMMARY"
           elif [[ -n "$PR_URL" ]]; then
-            if [[ "$SANDBOX" == "true" ]]; then
-              echo "## 🧪 Sandbox run complete — $KEY" >> "$GITHUB_STEP_SUMMARY"
-              echo "Full flow executed against \`$REPO\` (sandbox). Draft PR, Jira comment, and Slack reply all sent." >> "$GITHUB_STEP_SUMMARY"
-              echo "PR: $PR_URL" >> "$GITHUB_STEP_SUMMARY"
-              echo "Clean up: \`gh pr close <N> --repo $REPO --delete-branch\`" >> "$GITHUB_STEP_SUMMARY"
-            else
-              echo "## ✅ Draft PR created — $KEY" >> "$GITHUB_STEP_SUMMARY"
-              echo "Skill: \`$SKILL\` | Repo: \`$REPO\`" >> "$GITHUB_STEP_SUMMARY"
-              echo "PR: $PR_URL" >> "$GITHUB_STEP_SUMMARY"
-              echo "Jira comment and Slack thread reply posted." >> "$GITHUB_STEP_SUMMARY"
-            fi
+            [[ "$SANDBOX" == "true" ]] && echo "## 🧪 Sandbox complete — $KEY" >> "$GITHUB_STEP_SUMMARY" || echo "## ✅ Done — $KEY" >> "$GITHUB_STEP_SUMMARY"
+            echo "PR: $PR_URL" >> "$GITHUB_STEP_SUMMARY"
           else
             echo "## ❌ No PR — $KEY" >> "$GITHUB_STEP_SUMMARY"
-            echo "The skill ran but did not produce a PR URL. Check the logs above." >> "$GITHUB_STEP_SUMMARY"
+            echo "Skill ran but produced no PR URL. Check logs." >> "$GITHUB_STEP_SUMMARY"
           fi
