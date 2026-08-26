@@ -22,6 +22,7 @@
     * [Remove imported repository from a Project](scan-with-snyk/import-project-repository/remove-imported-repository-from-a-project.md)
     * [Snyk repo content sync](scan-with-snyk/project-repositories/snyk-repo-content-sync.md)
 * [Snyk Open Source](scan-with-snyk/snyk-open-source/README.md)
+  * [Export an SBOM for Snyk Open Source](scan-with-snyk/snyk-open-source/export-an-sbom-for-snyk-open-source.md)
   * [Scan open-source libraries and licenses](scan-with-snyk/snyk-open-source/scan-open-source-libraries-and-licenses/README.md)
     * [Open-source license compliance](scan-with-snyk/snyk-open-source/scan-open-source-libraries-and-licenses/open-source-license-compliance.md)
     * [Snyk License Compliance Management](scan-with-snyk/snyk-open-source/scan-open-source-libraries-and-licenses/snyk-license-compliance-management.md)
